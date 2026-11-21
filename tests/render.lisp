@@ -16,6 +16,85 @@
   "Render TEMPLATE with a config made from the keys and values in PLIST."
   (org-templater:render :template template :config (apply #'config plist)))
 
+(defun test-output-profiles ()
+  "Check the prompt projection after structural rendering and interpolation."
+  (dolist (case '(("" "")
+                  ("#+TITLE: metadata" "")
+                  ("#+TITLE: metadata~%" "")
+                  (" ~C#+TITLE: metadata~%body~%" "body~%")
+                  ("~%~%body" "body")
+                  ("~%~%body~%~%tail~%" "body~%~%tail~%")
+                  ("first~%#+TITLE: metadata" "first")
+                  ("first~%#+TITLE: metadata~%" "first~%")
+                  ("first~%#+TITLE: metadata~%~%last" "first~%~%last")
+                  ("~%  body~%" "  body~%")
+                  ("~% ~%" " ~%")
+                  ("~C#+TITLE: body~%" "~C#+TITLE: body~%" #\Return)
+                  ("ordinary #+TITLE: body~%" "ordinary #+TITLE: body~%")))
+    (destructuring-bind (source expected &optional (character #\Tab)) case
+      (let ((source   (format nil source character))
+            (expected (format nil expected character)))
+        (assert (string= expected
+                         (org-templater:render :template source :output-profile ':prompt))))))
+  (assert
+   (string=
+    (org-templater:render
+     :template       (format nil "#+TITLE: metadata~%#+begin_when :show~%* Visible~%:PROPERTIES:~%:WHEN: :show~%:END:~%{{{:body}}}~%#+end_when~%* Hidden~%:PROPERTIES:~%:WHEN: :hide~%:END:~%secret~%")
+     :config         (config :show t :body (format nil "~%  #+GENERATED: remove~%kept~%~%tail"))
+     :output-profile ':prompt)
+    (format nil "* Visible~%~%kept~%~%tail~%")))
+  (assert (string= (org-templater:render :template     "{{{:body}}}"
+                                       :config         (config :body (format nil "#+VALUE~%text~%"))
+                                       :output-profile ':prompt)
+                   (format nil "text~%")))
+  t)
+
+(defun test-named-blocks ()
+  "Check raw adjacent-header lookup, body rendering, and typed selection errors."
+  (let ((source (format nil "#+begin_when :hidden~%#+begin_comment~%#+name: fixture~%#+begin_onboarding_text~%{{{:current}}}/{{{:count}}}~%{{{:action}}}~%#+end_onboarding_text~%#+end_comment~%#+end_when~%{{{:unclosed")))
+    (assert (string= (org-templater:render-named-block
+                      :template   source
+                      :name       "fixture"
+                      :block-type "onboarding_text"
+                      :config     (config :current 2 :count 19 :action "Continue"))
+                    (format nil "2/19~%Continue"))))
+  (dolist (case '(("#+name: fixture~%#+begin_text~%#+end_text~%" "")
+                  ("#+NAME: FIXTURE~%#+BEGIN_TEXT~%first~%~%last~%#+END_TEXT" "first~%~%last")
+                  ("#+name: decoy~%#+begin_text~%wrong~%#+end_text~%#+name: fixture~%#+begin_other~%wrong~%#+end_other~%#+name: fixture~%#+begin_text~%first~%#+end_text~%#+name: fixture~%#+begin_text~%second~%#+end_text~%" "first")
+                  ("#+name: fixture~%#+begin_text~%~%line~%~%#+end_text~%" "~%line~%")))
+    (destructuring-bind (source expected) case
+      (assert (string= (org-templater:render-named-block
+                        :template (format nil source) :name "fixture" :block-type "text")
+                      (format nil expected)))))
+  (assert (string= (org-templater:render-named-block
+                    :template (format nil "#+name: fixture~%#+begin_text~%~%#+TITLE: metadata~%{{{:body}}}~%#+end_text~%")
+                    :name "fixture" :block-type "text"
+                    :config (config :body "body") :output-profile ':prompt)
+                  "body"))
+  (dolist (case '(("" org-templater:named-block-missing-error)
+                  ("#+name: other~%#+begin_text~%body~%#+end_text" org-templater:named-block-missing-error)
+                  ("#+name: fixture~%#+begin_other~%body~%#+end_other" org-templater:named-block-missing-error)
+                  ("#+name: fixture~%~%#+begin_text~%body~%#+end_text" org-templater:named-block-missing-error)
+                  (" #+name: fixture~%#+begin_text~%body~%#+end_text" org-templater:named-block-missing-error)
+                  ("#+name: fixture~%#+begin_text extra~%body~%#+end_text" org-templater:named-block-missing-error)
+                  ("#+name: fixture~%#+begin_text~%body" org-templater:named-block-unclosed-error)
+                  ("#+name: fixture~%#+begin_text~%body~%#+end_other" org-templater:named-block-unclosed-error)))
+    (destructuring-bind (source condition-type) case
+      (let ((condition (handler-case
+                          (org-templater:render-named-block
+                           :template (format nil source) :name "fixture" :block-type "text")
+                        (org-templater:named-block-error (condition)
+                          condition))))
+        (assert (typep condition condition-type))
+        (assert (string= "fixture" (org-templater:named-block-error-name condition)))
+        (assert (string= "text" (org-templater:named-block-error-block-type condition))))))
+  (dolist (arguments '((:template "" :name nil :block-type "text")
+                       (:template "" :name "fixture" :block-type 3)))
+    (assert (handler-case
+                (progn (apply #'org-templater:render-named-block arguments) nil)
+              (org-templater:render-argument-type-error () t))))
+  t)
+
 (defun run ()
   "Run the render tests.
 Signal an error when one fails, and return t when all pass."
@@ -62,6 +141,8 @@ Signal an error when one fails, and return t when all pass."
                ((:template "a" :config 3)
                 org-templater:render-argument-type-error)
                ((:template 4)
+                org-templater:render-argument-type-error)
+               ((:template "a" :output-profile :unknown)
                 org-templater:render-argument-type-error))
         do (assert (eq (handler-case
                            (progn
@@ -70,4 +151,6 @@ Signal an error when one fails, and return t when all pass."
                          (error (condition)
                            (type-of condition)))
                        condition-type)))
+  (test-output-profiles)
+  (test-named-blocks)
   t)
