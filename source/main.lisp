@@ -197,12 +197,31 @@ Lines that are not headings, and lines inside blocks, get nil."
                   (setf opaque-block name)
                   (setf (aref levels i) (heading-level line)))))))))
 
+(defun planning-line-p (line)
+  "Recognize an Org planning keyword followed by a timestamp at the start of LINE."
+  (let* ((text (trim-left line))
+         (key  (find-if (lambda (prefix) (string-prefix-p prefix text))
+                        '("SCHEDULED:" "DEADLINE:" "CLOSED:")))
+         (open (and key (position-if-not #'whitespace-char-p text :start (length key))))
+         (end  (and open (case (char text open)
+                           (#\< (position #\> text :start open))
+                           (#\[ (position #\] text :start open))))))
+    (and end
+         (> (- end open) 10)
+         (loop for i from 1 to 10
+               for char = (char text (+ open i))
+               always (if (or (= i 5) (= i 8))
+                          (char= char #\-)
+                          (digit-char-p char))))))
+
 (defun property-drawer-range (lines levels heading-index)
   "Find the property drawer under HEADING-INDEX, stopping at the next heading in LEVELS.
 Return the indexes of its PROPERTIES and END lines, and true. Return nil
 when the heading has no drawer."
   (let ((start  (1+ heading-index))
         (length (length lines)))
+    (when (and (< start length) (planning-line-p (aref lines start)))
+      (incf start))
     (when (and (< start length)
                (string-equal (trim (aref lines start)) ":PROPERTIES:"))
       (loop for end from (1+ start) below length
@@ -269,7 +288,7 @@ else is in it."
                      (emit (aref lines i))
                      (incf i))
                    (multiple-value-bind (drawer-start drawer-end drawer-p)
-                      (property-drawer-range lines levels i)
+                       (property-drawer-range lines levels i)
                      (if (not drawer-p)
                          (progn
                            (emit (aref lines i))
@@ -283,7 +302,8 @@ else is in it."
                              ((not (condition-true-p condition config))
                               (setf i (subtree-end levels i level)))
                              (t
-                              (emit (aref lines i))
+                              (loop for j from i below drawer-start
+                                    do (emit (aref lines j)))
                               (when (some (lambda (line)
                                             (plusp (length (trim line))))
                                           other-lines)
