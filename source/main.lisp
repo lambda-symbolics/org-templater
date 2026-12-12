@@ -2,6 +2,12 @@
   (:documentation "Render Org templates with placeholders and conditional sections.")
   (:use #:cl)
   (:export #:render
+           #:render-named-block
+           #:named-block-error
+           #:named-block-error-name
+           #:named-block-error-block-type
+           #:named-block-missing-error
+           #:named-block-unclosed-error
            #:template-error
            #:when-condition-error
            #:when-condition-error-text
@@ -369,13 +375,27 @@ Keys that are missing or nil become empty text."
             while char
             do (write-char char out)))))
 
-(defun render (&key template template-path
-                 (config (make-hash-table :test #'eq)))
-  "Render an Org template and return the result as a string.
-Take the template from the string TEMPLATE or from the file at TEMPLATE-PATH,
-and supply exactly one of them. CONFIG is a hash table from keywords to
-values. Drop the #+begin_when blocks and the subtrees with a WHEN property
-whose conditions fail, then fill in the {{{:key}}} placeholders."
+(defun org-keyword-line-p (line)
+  "Return true when LINE starts with #+ after only spaces or tabs."
+  (let ((line (string-left-trim '(#\Space #\Tab) line)))
+    (and (>= (length line) 2)
+         (char= (char line 0) #\#)
+         (char= (char line 1) #\+))))
+
+(defun project-output (text output-profile)
+  "Apply OUTPUT-PROFILE to fully rendered TEXT."
+  (ecase output-profile
+    (:org
+     text)
+    (:prompt
+     (multiple-value-bind (lines trailing-newline-p)
+         (split-lines text)
+       (string-left-trim
+        '(#\Newline)
+        (join-lines (remove-if #'org-keyword-line-p lines) trailing-newline-p))))))
+
+(defun render-source (&key template template-path config output-profile)
+  "Validate render arguments and return the supplied raw template text."
   (when (eql (null template) (null template-path))
     (error 'render-source-error :template      template
                                 :template-path template-path))
@@ -383,17 +403,83 @@ whose conditions fail, then fill in the {{{:key}}} placeholders."
     (error 'render-argument-type-error :argument      ':config
                                        :datum         config
                                        :expected-type 'hash-table))
-  (let ((source (if template
-                    template
-                    (read-file-string template-path))))
+  (unless (member output-profile '(:org :prompt))
+    (error 'render-argument-type-error :argument      ':output-profile
+                                       :datum         output-profile
+                                       :expected-type '(member :org :prompt)))
+  (let ((source (if template template (read-file-string template-path))))
     (unless (stringp source)
       (error 'render-argument-type-error :argument      ':template
                                          :datum         source
                                          :expected-type 'string))
+    source))
+
+(defun render (&key template template-path
+                   (config (make-hash-table :test #'eq))
+                   (output-profile ':org))
+  "Render an Org template and return the result as a string.
+Take the template from the string TEMPLATE or from the file at TEMPLATE-PATH,
+and supply exactly one of them. CONFIG maps keywords to values. Drop inactive
+when blocks and heading subtrees, then fill in {{{:key}}} placeholders.
+OUTPUT-PROFILE :ORG preserves the rendered Org text. :PROMPT then removes
+keyword lines beginning #+ after spaces or tabs, including lines introduced
+by values, and trims only initial newlines. Preserve internal blank lines
+and the rendered final newline when any lines survive the projection."
+  (let ((source (render-source :template       template
+                               :template-path  template-path
+                               :config         config
+                               :output-profile output-profile)))
     (multiple-value-bind (lines trailing-newline-p)
         (split-lines source)
       (let ((kept (process-heading-whens (process-when-blocks lines config) config)))
-        (interpolate (join-lines kept trailing-newline-p) config :lines lines :kept kept)))))
+        (project-output
+         (interpolate (join-lines kept trailing-newline-p) config :lines lines :kept kept)
+         output-profile)))))
+
+(defun named-block-body (source name block-type)
+  "Extract the first adjacent NAME and BLOCK-TYPE header pair from raw SOURCE.
+Match complete directive lines case-insensitively, including inside comments.
+Join the selected body without adding a final newline."
+  (let ((name-line  (concatenate 'string "#+name: " name))
+        (begin-line (concatenate 'string "#+begin_" block-type))
+        (end-line   (concatenate 'string "#+end_" block-type))
+        (named-p    nil)
+        (collect-p  nil)
+        (lines      nil))
+    (dolist (line (split-lines source))
+      (cond
+        ((and collect-p (string-equal line end-line))
+         (return-from named-block-body (join-lines (nreverse lines) nil)))
+        (collect-p
+         (push line lines))
+        ((and named-p (string-equal line begin-line))
+         (setf collect-p t))
+        (t
+         (setf named-p (string-equal line name-line)))))
+    (error (if collect-p 'named-block-unclosed-error 'named-block-missing-error)
+           :name name :block-type block-type)))
+
+(defun render-named-block (&key template template-path name block-type
+                               (config (make-hash-table :test #'eq))
+                               (output-profile ':org))
+  "Find NAME of BLOCK-TYPE in raw template text, then render only its body.
+Supply TEMPLATE or TEMPLATE-PATH as for RENDER. Match the first exact,
+case-insensitive #+name: NAME line immediately followed by #+begin_BLOCK-TYPE.
+Selection precedes document rendering and includes headers inside comments.
+Signal NAMED-BLOCK-MISSING-ERROR or NAMED-BLOCK-UNCLOSED-ERROR when selection
+fails. CONFIG and OUTPUT-PROFILE have the same meanings as in RENDER."
+  (dolist (argument (list (cons ':name name) (cons ':block-type block-type)))
+    (unless (stringp (rest argument))
+      (error 'render-argument-type-error :argument      (first argument)
+                                         :datum         (rest argument)
+                                         :expected-type 'string)))
+  (let ((source (render-source :template       template
+                               :template-path  template-path
+                               :config         config
+                               :output-profile output-profile)))
+    (render :template       (named-block-body source name block-type)
+            :config         config
+            :output-profile output-profile)))
 
 ;;;; -- Conditions --
 
@@ -487,3 +573,28 @@ whose conditions fail, then fill in the {{{:key}}} placeholders."
                      (type-error-expected-type condition)
                      (type-error-datum condition))))
   (:documentation "Signalled when a render argument has the wrong type."))
+
+(define-condition named-block-error (template-error)
+  ((name       :initarg       :name
+               :reader        named-block-error-name
+               :documentation "The requested name directive's value.")
+   (block-type :initarg       :block-type
+               :reader        named-block-error-block-type
+               :documentation "The requested begin/end block type."))
+  (:documentation "The parent of failed raw named-block selections."))
+
+(define-condition named-block-missing-error (named-block-error)
+  ()
+  (:report (lambda (condition stream)
+             (format stream "Missing named ~A block ~S."
+                     (named-block-error-block-type condition)
+                     (named-block-error-name condition))))
+  (:documentation "Signalled when no adjacent name and block headers match."))
+
+(define-condition named-block-unclosed-error (named-block-error)
+  ()
+  (:report (lambda (condition stream)
+             (format stream "Unclosed named ~A block ~S."
+                     (named-block-error-block-type condition)
+                     (named-block-error-name condition))))
+  (:documentation "Signalled when the first matching block has no end line."))

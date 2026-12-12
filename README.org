@@ -13,6 +13,29 @@ Supports:
 - ~#+begin_when :key [value]~ conditional blocks.
 - ~:WHEN: :key [value]~ heading properties applying to the whole subtree.
 
+Use ~:output-profile :prompt~ with ~render~ to remove Org keyword lines after
+interpolation and trim initial newlines. Internal blank lines and the rendered
+final newline are preserved when lines survive. The default ~:org~ profile
+returns the rendered Org document.
+
+Use ~render-named-block~ to select a body from the raw source before rendering:
+
+#+begin_src lisp
+(org-templater:render-named-block
+  :template   source
+  :name       "progress"
+  :block-type "text"
+  :config     config)
+#+end_src
+
+Place ~#+name: progress~ immediately above ~#+begin_text~ and close with
+~#+end_text~. Directive lines match exactly, ignoring case. Select the first
+matching adjacent pair, including inside comments, and render only its body
+without adding a final newline. Handle ~named-block-missing-error~ and
+~named-block-unclosed-error~ through their shared ~named-block-error~ parent;
+read the requested name and type with ~named-block-error-name~ and
+~named-block-error-block-type~.
+
 * Development
 
 #+BEGIN_SRC sh
