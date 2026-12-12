@@ -37,6 +37,9 @@ Signal an error when one fails, and return t when all pass."
   (assert (string= (render (format nil "* Shown~%:PROPERTIES:~%:WHEN: :show~%:CUSTOM: yes~%:END:~%body~%")
                            :show t)
                    (format nil "* Shown~%:PROPERTIES:~%:CUSTOM: yes~%:END:~%body~%")))
+  (let ((text (format nil "  #+BEGIN_when :show~%    {{{:a}}}{{{:b}}}!~%  #+end_WHEN~%   ~%")))
+    (assert (string= (render text :show t :a "one" :b 2) (format nil "    one2!~%   ~%")))
+    (assert (string= (render text) (format nil "   ~%"))))
   (dolist (planning '("SCHEDULED: <2026-12-11 Fri>"
                       "  CLOSED: [2026-12-11 Fri 16:00]"
                       "DEADLINE: <2026-12-11 Fri> SCHEDULED: <2026-12-10 Thu>"))

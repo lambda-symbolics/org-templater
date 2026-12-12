@@ -78,11 +78,12 @@ End it with a newline when TRAILING-NEWLINE-P is true."
   "Parse LINE as an Org block line that starts with PREFIX, such as #+begin_.
 Return the block name in lower case, the trimmed rest of the line, and true.
 Return nil when LINE is not such a line."
-  (let ((line (trim-left line)))
-    (when (string-prefix-p prefix line)
-      (let* ((start (length prefix))
-             (end   (or (position-if #'whitespace-char-p line :start start)
-                        (length line))))
+  (let* ((offset (position-if-not #'whitespace-char-p line))
+         (start  (and offset (+ offset (length prefix)))))
+    (when (and start (< start (length line))
+               (string-equal prefix line :start2 offset :end2 start))
+      (let ((end (or (position-if #'whitespace-char-p line :start start)
+                     (length line))))
         (when (> end start)
           (values (string-downcase (subseq line start end))
                   (trim (subseq line end))
@@ -326,24 +327,23 @@ else is in it."
 (defun interpolate (string config)
   "Replace each {{{:key}}} placeholder in STRING with its value in CONFIG.
 Keys that are missing or nil become empty text."
-  (with-output-to-string (out)
-    (loop with position = 0
-          for start = (search "{{{" string :start2 position)
-          do (if (null start)
-                 (progn
-                   (write-string string out :start position)
-                   (return))
-                 (progn
-                   (write-string string out :start position :end start)
-                   (let ((end (search "}}}" string :start2 (+ start 3))))
-                     (unless end
-                       (error 'placeholder-unclosed-error :position start))
-                     (let ((value (gethash (placeholder-key
-                                            (subseq string (+ start 3) end))
-                                           config)))
-                       (when value
-                         (princ value out)))
-                     (setf position (+ end 3))))))))
+  (let ((first (search "{{{" string)))
+    (unless first
+      (return-from interpolate string))
+    (with-output-to-string (out)
+      (loop with position = 0
+            for start = first then (search "{{{" string :start2 position)
+            while start
+            do (write-string string out :start position :end start)
+               (let ((end (search "}}}" string :start2 (+ start 3))))
+                 (unless end
+                   (error 'placeholder-unclosed-error :position start))
+                 (let ((value (gethash (placeholder-key (subseq string (+ start 3) end))
+                                       config)))
+                   (when value
+                     (princ value out)))
+                 (setf position (+ end 3)))
+            finally (write-string string out :start position)))))
 
 (defun read-file-string (path)
   "Return the contents of the file at PATH as a string."
