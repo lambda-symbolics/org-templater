@@ -37,6 +37,13 @@ Signal an error when one fails, and return t when all pass."
   (assert (string= (render (format nil "* Shown~%:PROPERTIES:~%:WHEN: :show~%:CUSTOM: yes~%:END:~%body~%")
                            :show t)
                    (format nil "* Shown~%:PROPERTIES:~%:CUSTOM: yes~%:END:~%body~%")))
+  (dolist (next '("* Peer" "** Child"))
+    (handler-case
+        (progn
+          (render (format nil "* A~%:PROPERTIES:~%~A~%:PROPERTIES:~%:WHEN: :show~%:END:" next))
+          (error "Expected an unclosed drawer under A."))
+      (org-templater:property-drawer-unclosed-error (condition)
+        (assert (string= "* A" (org-templater:property-drawer-unclosed-error-heading condition))))))
   (handler-case
       (progn
         (render "{{{:bad key}}}")
