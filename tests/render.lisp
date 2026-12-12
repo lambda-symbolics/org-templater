@@ -37,6 +37,20 @@ Signal an error when one fails, and return t when all pass."
   (assert (string= (render (format nil "* Shown~%:PROPERTIES:~%:WHEN: :show~%:CUSTOM: yes~%:END:~%body~%")
                            :show t)
                    (format nil "* Shown~%:PROPERTIES:~%:CUSTOM: yes~%:END:~%body~%")))
+  (handler-case
+      (progn
+        (render (format nil "* A~%:PROPERTIES:~%:WHEN: :a~%  :when: :b~%:END:"))
+        (error "Expected duplicate WHEN to signal."))
+    (org-templater:template-error (condition)
+      (assert (typep condition 'org-templater:duplicate-when-property-error))
+      (assert (string= "  :when: :b" (org-templater:duplicate-when-property-error-line condition)))))
+  (dolist (text (list (format nil "#+begin_when :x~%Hi~%#+end_when~%{{{:x")
+                      (format nil "* Hide~%:PROPERTIES:~%:WHEN: :hide~%:END:~%same {{{:x~%* Next~%same {{{:x")))
+    (handler-case
+        (progn (render text) (error "Expected an unclosed placeholder."))
+      (org-templater:placeholder-unclosed-error (condition)
+        (assert (= (search "{{{" text :from-end t)
+                   (org-templater:placeholder-unclosed-error-position condition))))))
   (let ((text (format nil "  #+BEGIN_when :show~%    {{{:a}}}{{{:b}}}!~%  #+end_WHEN~%   ~%")))
     (assert (string= (render text :show t :a "one" :b 2) (format nil "    one2!~%   ~%")))
     (assert (string= (render text) (format nil "   ~%"))))

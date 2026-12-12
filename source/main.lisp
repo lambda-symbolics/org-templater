@@ -11,6 +11,8 @@
            #:when-block-unclosed-error-depth
            #:property-drawer-unclosed-error
            #:property-drawer-unclosed-error-heading
+           #:duplicate-when-property-error
+           #:duplicate-when-property-error-line
            #:placeholder-invalid-error
            #:placeholder-invalid-error-text
            #:placeholder-unclosed-error
@@ -257,7 +259,7 @@ its other lines."
                  (when-property line)
                (if whenp
                    (if foundp
-                       (error "Duplicate :WHEN: property.")
+                       (error 'duplicate-when-property-error :line line)
                        (setf condition value
                              foundp t))
                    (push line other-lines))))
@@ -324,7 +326,20 @@ else is in it."
       (error 'placeholder-invalid-error :text text))
     (intern (string-upcase (subseq text 1)) "KEYWORD")))
 
-(defun interpolate (string config)
+(defun template-position (position lines kept)
+  "Map POSITION in the joined KEPT lines back to the original template.
+Both filters retain the original line objects from LINES in order."
+  (loop with offset = 0
+        for line in lines
+        for width = (1+ (length line))
+        do (when (eq line (first kept))
+             (when (< position width)
+               (return (+ offset position)))
+             (decf position width)
+             (pop kept))
+           (incf offset width)))
+
+(defun interpolate (string config &key lines kept)
   "Replace each {{{:key}}} placeholder in STRING with its value in CONFIG.
 Keys that are missing or nil become empty text."
   (let ((first (search "{{{" string)))
@@ -337,7 +352,8 @@ Keys that are missing or nil become empty text."
             do (write-string string out :start position :end start)
                (let ((end (search "}}}" string :start2 (+ start 3))))
                  (unless end
-                   (error 'placeholder-unclosed-error :position start))
+                   (error 'placeholder-unclosed-error
+                          :position (template-position start lines kept)))
                  (let ((value (gethash (placeholder-key (subseq string (+ start 3) end))
                                        config)))
                    (when value
@@ -376,13 +392,8 @@ whose conditions fail, then fill in the {{{:key}}} placeholders."
                                          :expected-type 'string))
     (multiple-value-bind (lines trailing-newline-p)
         (split-lines source)
-      (interpolate
-       (join-lines
-        (process-heading-whens
-         (process-when-blocks lines config)
-         config)
-        trailing-newline-p)
-       config))))
+      (let ((kept (process-heading-whens (process-when-blocks lines config) config)))
+        (interpolate (join-lines kept trailing-newline-p) config :lines lines :kept kept)))))
 
 ;;;; -- Conditions --
 
@@ -425,6 +436,15 @@ whose conditions fail, then fill in the {{{:key}}} placeholders."
              (format stream "Unclosed property drawer under heading ~S."
                      (property-drawer-unclosed-error-heading condition))))
   (:documentation "Signalled when a heading's property drawer has no :END: line."))
+
+(define-condition duplicate-when-property-error (template-error)
+  ((line :initarg       :line
+         :reader        duplicate-when-property-error-line
+         :documentation "The repeated WHEN property line."))
+  (:report (lambda (condition stream)
+             (format stream "Duplicate :WHEN: property ~S."
+                     (duplicate-when-property-error-line condition))))
+  (:documentation "Signalled when a drawer contains more than one WHEN property."))
 
 (define-condition placeholder-invalid-error (template-error)
   ((text :initarg       :text
